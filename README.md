@@ -11,8 +11,8 @@ Re-entrant setup scripts for Ubuntu servers and workstations and Apple Silicon M
 Installs development tools and dotfiles, sets UTC, configures swap on low-memory hosts, and enables unattended security updates.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ranjithn/startup/refs/heads/master/linux_installer.sh \
-  | bash -s -- --profile server
+curl -fsSL https://raw.githubusercontent.com/ranjithn/startup/HEAD/linux_installer.sh \
+  | GITHUB_REF=HEAD bash -s -- --profile server
 ```
 
 ### Workstation (desktop or laptop)
@@ -20,8 +20,8 @@ curl -fsSL https://raw.githubusercontent.com/ranjithn/startup/refs/heads/master/
 Installs the same development tools and dotfiles without changing the timezone, swap, or unattended update policy.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ranjithn/startup/refs/heads/master/linux_installer.sh \
-  | bash -s -- --profile workstation
+curl -fsSL https://raw.githubusercontent.com/ranjithn/startup/HEAD/linux_installer.sh \
+  | GITHUB_REF=HEAD bash -s -- --profile workstation
 ```
 
 ### Optional SSH setup
@@ -68,14 +68,14 @@ Git, GitHub CLI, and Git LFS are intentionally not installed on Linux. Git-backe
 Apple Silicon only:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ranjithn/startup/refs/heads/master/macos_installer.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ranjithn/startup/HEAD/macos_installer.sh | GITHUB_REF=HEAD bash
 ```
 
 The macOS flow bootstraps Homebrew, applies the root `Brewfile`, deploys the same shell/editor configuration, and applies Finder/Dock/keyboard defaults. Docker remains a manual choice on macOS.
 
 ## Pinning the Installer
 
-The examples above track `master`. To run a specific revision, use the same ref for the entry script and its modules. A full commit SHA is immutable; use `REF=dev/9` to try these profiles before the branch merges.
+The examples above follow the repository’s default branch. To pin a specific revision, use the same full commit SHA for the entry script and its modules.
 
 ```bash
 REF='<full-commit-sha>'
