@@ -113,11 +113,11 @@ fi
 # Load variables and utility functions
 source_config "variables.sh" || exit 1
 
-# Bootstrap Homebrew BEFORE package manager detection.
+# Bootstrap Homebrew before installing packages.
 source_config "brew.sh" || exit 1
 install_homebrew || exit 1
 
-detect_package_manager || exit 1
+configure_package_manager brew || exit 1
 check_sudo || exit 1
 
 if [ "$UPDATE_ONLY" != true ]; then

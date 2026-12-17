@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux system policy. The server profile adds UTC, low-memory swap, and
+# Ubuntu system policy. The server profile adds UTC, low-memory swap, and
 # automatic security updates. Firewall activation, SSH installation, and SSH
 # authentication hardening are independent opt-ins.
 
@@ -64,25 +64,13 @@ install_unattended_upgrades() {
     [ "$UPDATE_ONLY" = true ] && return 0
     [ "$PROFILE" = server ] || return 0
 
-    case "$PKG_MANAGER" in
-        apt-get)
-            pkg_install unattended-upgrades apt-listchanges || return 1
-            run_privileged dpkg-reconfigure -plow -fnoninteractive unattended-upgrades \
-                || log_warning "Could not automatically configure unattended-upgrades"
-            ;;
-        dnf|yum)
-            pkg_install dnf-automatic || return 1
-            if command -v systemctl &>/dev/null; then
-                run_privileged systemctl enable --now dnf-automatic.timer || return 1
-            fi
-            ;;
-        pacman)
-            log_warning "Automatic upgrades are not enabled on Arch; use a deliberate pacman update schedule"
-            ;;
-    esac
+    pkg_install unattended-upgrades apt-listchanges || return 1
+    run_privileged dpkg-reconfigure -plow -fnoninteractive unattended-upgrades \
+        || log_warning "Could not automatically configure unattended-upgrades"
 }
 
 configure_ufw() {
+    [ "${ENABLE_FIREWALL:-false}" = true ] || return 0
     pkg_install ufw || return 1
     if [ "$DRY_RUN" = true ]; then
         log_dryrun "Would enable UFW if inactive, without changing its configured rules"
@@ -99,33 +87,11 @@ configure_ufw() {
     log_success "UFW enabled"
 }
 
-configure_firewalld() {
-    pkg_install firewalld || return 1
-    run_privileged systemctl enable --now firewalld || return 1
-    log_success "firewalld enabled"
-}
-
-install_firewall() {
-    [ "${ENABLE_FIREWALL:-false}" = true ] || return 0
-    case "$PKG_MANAGER" in
-        dnf|yum) configure_firewalld ;;
-        apt-get|pacman) configure_ufw ;;
-        *) log_error "No firewall policy for $PKG_MANAGER"; return 1 ;;
-    esac
-}
-
 install_ssh_server() {
     [ "$ENABLE_SSH" = true ] || return 0
-    local package service
-    case "$PKG_MANAGER" in
-        apt-get) package=openssh-server; service=ssh ;;
-        dnf|yum) package=openssh-server; service=sshd ;;
-        pacman) package=openssh; service=sshd ;;
-        *) return 1 ;;
-    esac
-    pkg_install "$package" || return 1
+    pkg_install openssh-server || return 1
     if command -v systemctl &>/dev/null; then
-        run_privileged systemctl enable --now "$service" || return 1
+        run_privileged systemctl enable --now ssh || return 1
     fi
 }
 
@@ -227,9 +193,7 @@ EOF
         return 1
     fi
     rm -f "$backup_tmp"
-    run_privileged systemctl reload sshd 2>/dev/null \
-        || run_privileged systemctl reload ssh 2>/dev/null \
-        || { log_error "Could not reload SSH"; return 1; }
+    run_privileged systemctl reload ssh || { log_error "Could not reload SSH"; return 1; }
     log_success "SSH hardened after successful configuration validation"
 }
 
@@ -238,7 +202,7 @@ setup_linux_hardening() {
     set_timezone_utc || return 1
     setup_swap_if_low_ram || return 1
     install_unattended_upgrades || return 1
-    install_firewall || return 1
+    configure_ufw || return 1
     install_ssh_server || return 1
     install_fail2ban || return 1
     harden_sshd || return 1

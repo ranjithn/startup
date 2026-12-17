@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux server development environment installer
+# Ubuntu development environment installer
 #
 # Usage:
 #   Local:  bash linux_installer.sh [options]
@@ -11,7 +11,7 @@ BLUE='\033[0;34m'
 NC='\033[0m'
 
 if [ "$(uname -s)" != Linux ]; then
-    echo -e "${RED}Error: This installer is for Linux only.${NC}"
+    echo -e "${RED}Error: This installer is for Ubuntu only.${NC}" >&2
     exit 1
 fi
 
@@ -28,13 +28,13 @@ GENERATE_SSH_KEY=false
 
 usage() {
     cat <<'EOF'
-Usage: linux_installer.sh [options]
+Usage: linux_installer.sh [options] (Ubuntu only)
 
 Options:
   --profile server|workstation  Select system policy (default: server)
   --with-docker                 Install Docker Engine
   --docker-group                Also add the current user to the root-equivalent docker group
-  --enable-firewall             Enable the distro firewall from a console; leave allow rules unchanged
+  --enable-firewall             Enable UFW from a console; leave allow rules unchanged
   --enable-ssh                  Install and enable OpenSSH and fail2ban without changing firewall rules
   --harden-sshd                 Disable SSH password and root login (test key login first)
   --generate-ssh-key            Interactively generate a passphrase-protected client SSH key if missing
@@ -89,6 +89,20 @@ if [ "$ENABLE_FIREWALL" = true ] && [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SS
     echo "Dry run only: enabling the firewall requires a local or VM console." >&2
 fi
 
+# Check the actual distribution before downloading modules or running APT.
+UBUNTU_RELEASE_CODENAME=$(
+    unset ID VERSION_CODENAME UBUNTU_CODENAME
+    if [ -r /etc/os-release ]; then
+        # shellcheck disable=SC1091
+        . /etc/os-release || exit 1
+    fi
+    if [ "${ID:-}" != ubuntu ]; then
+        printf 'Error: This installer is for Ubuntu only (detected: %s).\n' "${ID:-unknown}" >&2
+        exit 1
+    fi
+    printf '%s\n' "${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
+) || exit 1
+
 export FORCE_INSTALL UPDATE_ONLY DRY_RUN PROFILE WITH_DOCKER DOCKER_GROUP
 export ENABLE_FIREWALL ENABLE_SSH HARDEN_SSHD GENERATE_SSH_KEY
 
@@ -103,7 +117,7 @@ if [ "$HARDEN_SSHD" = true ] && [ "$EUID" -eq 0 ]; then
 fi
 
 printf '%b\n' "${BLUE}======================================${NC}"
-printf '%b\n' "${BLUE}  Linux Development Environment Setup${NC}"
+printf '%b\n' "${BLUE}  Ubuntu Development Environment Setup${NC}"
 printf '%b\n' "${BLUE}======================================${NC}"
 echo "  Profile: $PROFILE"
 [ "$DRY_RUN" = true ] && echo "  [DRY-RUN MODE — no changes will be made]"
@@ -157,7 +171,7 @@ source_config() {
 }
 
 source_config variables.sh || exit 1
-detect_package_manager || exit 1
+configure_package_manager apt || exit 1
 
 # Plugin-only updates are user-level. Dry-run also must not require sudo access.
 if [ "$UPDATE_ONLY" = true ] || [ "$DRY_RUN" = true ]; then
@@ -189,7 +203,7 @@ run_step() {
     fi
 }
 
-run_step "Linux package baseline" setup_packages
+run_step "Ubuntu package baseline" setup_packages
 run_step "Vim" setup_vim
 run_step "Tmux" setup_tmux
 run_step "Zsh" setup_zsh

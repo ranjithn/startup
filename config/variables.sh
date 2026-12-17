@@ -30,7 +30,7 @@ export DOCKER_GROUP="${DOCKER_GROUP:-false}"
 export ENABLE_SSH="${ENABLE_SSH:-false}"
 export GENERATE_SSH_KEY="${GENERATE_SSH_KEY:-false}"
 
-# Populated by detect_package_manager.
+# Populated by configure_package_manager.
 PKG_UPDATE_CMD=()
 PKG_INSTALL_CMD=()
 
@@ -73,81 +73,30 @@ run_privileged() {
     fi
 }
 
-# Detect Linux distribution metadata used by package and Docker modules.
-detect_linux_distribution() {
-    export OS_ID=""
-    export OS_ID_LIKE=""
-    export OS_CODENAME=""
-    export OS_UBUNTU_CODENAME=""
-
-    [ "$(uname -s)" = Linux ] || return 0
-    if [ -r /etc/os-release ]; then
-        # shellcheck disable=SC1091
-        . /etc/os-release
-        export OS_ID="${ID:-}"
-        export OS_ID_LIKE="${ID_LIKE:-}"
-        export OS_CODENAME="${VERSION_CODENAME:-${UBUNTU_CODENAME:-}}"
-        export OS_UBUNTU_CODENAME="${UBUNTU_CODENAME:-}"
-    fi
-}
-
-# Package manager detection. Commands are arrays so operators such as "||"
-# can never accidentally become command arguments.
-detect_package_manager() {
-    detect_linux_distribution
-
-    if [ "$(uname -s)" = Darwin ]; then
-        export PKG_MANAGER="brew"
-        export IS_MACOS=true
-        PKG_UPDATE_CMD=(brew update)
-        PKG_INSTALL_CMD=(brew install)
-    elif command -v apt-get &>/dev/null; then
-        export PKG_MANAGER="apt-get"
-        export IS_MACOS=false
-        PKG_UPDATE_CMD=(apt-get update)
-        PKG_INSTALL_CMD=(apt-get install -y)
-    elif command -v dnf &>/dev/null; then
-        export PKG_MANAGER="dnf"
-        export IS_MACOS=false
-        PKG_UPDATE_CMD=(dnf check-update)
-        PKG_INSTALL_CMD=(dnf install -y)
-    elif command -v yum &>/dev/null; then
-        export PKG_MANAGER="yum"
-        export IS_MACOS=false
-        PKG_UPDATE_CMD=(yum check-update)
-        PKG_INSTALL_CMD=(yum install -y)
-    elif command -v pacman &>/dev/null; then
-        export PKG_MANAGER="pacman"
-        export IS_MACOS=false
-        PKG_UPDATE_CMD=(pacman -Sy)
-        PKG_INSTALL_CMD=(pacman -S --needed --noconfirm)
-    else
-        log_error "No supported package manager found"
-        return 1
-    fi
+# The entry scripts select APT on Ubuntu and Homebrew on macOS.
+configure_package_manager() {
+    case "$1" in
+        apt)
+            command -v apt-get >/dev/null || { log_error "apt-get is required on Ubuntu"; return 1; }
+            export IS_MACOS=false
+            PKG_UPDATE_CMD=(apt-get update)
+            PKG_INSTALL_CMD=(apt-get install -y)
+            ;;
+        brew)
+            export IS_MACOS=true
+            PKG_UPDATE_CMD=(brew update)
+            PKG_INSTALL_CMD=(brew install)
+            ;;
+        *) log_error "Unknown package manager: $1"; return 1 ;;
+    esac
 }
 
 pkg_update() {
-    local status=0
-    if [ -n "${SUDO:-}" ]; then
-        maybe_run "$SUDO" "${PKG_UPDATE_CMD[@]}" || status=$?
-    else
-        maybe_run "${PKG_UPDATE_CMD[@]}" || status=$?
-    fi
-
-    # dnf/yum use 100 to mean that updates are available.
-    if { [ "$PKG_MANAGER" = dnf ] || [ "$PKG_MANAGER" = yum ]; } && [ "$status" -eq 100 ]; then
-        return 0
-    fi
-    return "$status"
+    run_privileged "${PKG_UPDATE_CMD[@]}"
 }
 
 pkg_install() {
-    if [ -n "${SUDO:-}" ]; then
-        maybe_run "$SUDO" "${PKG_INSTALL_CMD[@]}" "$@"
-    else
-        maybe_run "${PKG_INSTALL_CMD[@]}" "$@"
-    fi
+    run_privileged "${PKG_INSTALL_CMD[@]}" "$@"
 }
 
 # Check if running as root. Homebrew must not be run as root.

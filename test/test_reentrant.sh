@@ -56,40 +56,44 @@ printf 'four\n' >"$SCRIPT_DIR/dotfiles/.sample"
 deploy_dotfile .sample >/dev/null
 assert_eq three "$(<"$HOME/.sample")" "dry-run does not deploy"
 
-# Verify package commands are not executed in dry-run mode.
+# Verify APT argument handling, status propagation, and dry-run behavior.
 cat >"$TEST_DIR/bin/apt-get" <<EOF
 #!/bin/bash
-touch "$TEST_DIR/apt-was-run"
+printf '%s\n' "\$@" >"$TEST_DIR/apt-args"
+if [ "\$1" = update ]; then exit 100; fi
 EOF
 chmod +x "$TEST_DIR/bin/apt-get"
 PATH="$TEST_DIR/bin:$PATH"
-PKG_MANAGER=apt-get
-PKG_UPDATE_CMD=(apt-get update)
 SUDO=""
+configure_package_manager apt
 pkg_update >/dev/null
-[ ! -e "$TEST_DIR/apt-was-run" ] || { echo "FAIL: dry-run executed apt-get" >&2; exit 1; }
+[ ! -e "$TEST_DIR/apt-args" ] || { echo "FAIL: dry-run executed apt-get" >&2; exit 1; }
 
-# dnf's status 100 means updates are available and must not be treated as failure.
 DRY_RUN=false
-cat >"$TEST_DIR/bin/dnf" <<EOF
-#!/bin/bash
-printf '%s\n' "\$*" >"$TEST_DIR/dnf-args"
-exit 100
-EOF
-chmod +x "$TEST_DIR/bin/dnf"
-PKG_MANAGER=dnf
-PKG_UPDATE_CMD=(dnf check-update)
-pkg_update
-assert_eq 'check-update' "$(<"$TEST_DIR/dnf-args")" "dnf command uses array arguments"
+apt_status=0
+pkg_update || apt_status=$?
+assert_eq 100 "$apt_status" "APT update preserves nonzero exit status"
+assert_eq update "$(<"$TEST_DIR/apt-args")" "APT update arguments"
+pkg_install vim tmux
+assert_eq $'install\n-y\nvim\ntmux' "$(<"$TEST_DIR/apt-args")" "APT install arguments"
+rm -f "$TEST_DIR/apt-args"
 
-# Docker apt repositories must follow the detected distribution.
-# shellcheck disable=SC1091
-source "$REPO_DIR/config/docker.sh"
-OS_ID=ubuntu
-OS_ID_LIKE=debian
-assert_eq ubuntu "$(_docker_apt_distribution)" "Ubuntu uses the Ubuntu Docker repository"
-OS_ID=debian
-assert_eq debian "$(_docker_apt_distribution)" "Debian uses the Debian Docker repository"
+# Verify the shared wrappers still support macOS.
+(
+    configure_package_manager brew
+    assert_eq true "$IS_MACOS" "Homebrew selects macOS"
+    assert_eq 'brew install' "${PKG_INSTALL_CMD[*]}" "Homebrew install command"
+)
+
+# Docker uses the Ubuntu repository and selected release codename.
+(
+    source "$REPO_DIR/config/docker.sh"
+    DRY_RUN=true
+    UBUNTU_RELEASE_CODENAME=noble
+    dpkg() { printf 'arm64\n'; }
+    install_docker_apt >"$TEST_DIR/docker.log"
+    grep -Fq "Docker's official Ubuntu repository for noble/arm64" "$TEST_DIR/docker.log"
+)
 
 # Smoke-test the Linux CLI even when the test host is macOS.
 cat >"$TEST_DIR/bin/uname" <<'EOF'
@@ -108,13 +112,6 @@ assert_cli_status() {
     assert_eq "$expected" "$actual" "Linux CLI status for $*"
 }
 
-assert_cli_status 0 "$REPO_DIR/linux_installer.sh" --profile workstation --dry-run --generate-ssh-key --enable-ssh
-if grep -Eiq 'Would .*(firewall|ufw|sshd_config)' "$TEST_DIR/cli.log"; then
-    echo "FAIL: --enable-ssh should not configure the firewall or harden SSH" >&2
-    exit 1
-fi
-[ ! -e "$TEST_DIR/apt-was-run" ] || { echo "FAIL: Linux dry run executed apt-get" >&2; exit 1; }
-
 # These inputs must stop before loading any provisioning code, even without --dry-run.
 mkdir -p "$TEST_DIR/preflight/config"
 cp "$REPO_DIR/linux_installer.sh" "$TEST_DIR/preflight/"
@@ -125,13 +122,28 @@ done
 SSH_CONNECTION='192.0.2.1 55000 192.0.2.2 2222' \
     assert_cli_status 1 "$TEST_DIR/preflight/linux_installer.sh" --enable-firewall --enable-ssh
 
+# Run full CLI smoke checks on Ubuntu; elsewhere the installer must reject the host.
+if [ -r /etc/os-release ] && (unset ID; . /etc/os-release && [ "${ID:-}" = ubuntu ]); then
+    assert_cli_status 0 "$REPO_DIR/linux_installer.sh" --profile server --dry-run
+    grep -Fq 'apt-get install -y unattended-upgrades apt-listchanges' "$TEST_DIR/cli.log"
+    assert_cli_status 0 "$REPO_DIR/linux_installer.sh" --profile workstation --dry-run --generate-ssh-key --enable-ssh
+    grep -Fq 'apt-get install -y openssh-server' "$TEST_DIR/cli.log"
+    if grep -Eiq 'Would .*(firewall|ufw|sshd_config|unattended-upgrades)' "$TEST_DIR/cli.log"; then
+        echo "FAIL: workstation with --enable-ssh should not configure firewall, SSH hardening, or unattended upgrades" >&2
+        exit 1
+    fi
+else
+    assert_cli_status 1 "$TEST_DIR/preflight/linux_installer.sh" --dry-run
+    grep -Fq 'This installer is for Ubuntu only' "$TEST_DIR/cli.log"
+fi
+[ ! -e "$TEST_DIR/apt-args" ] || { echo "FAIL: installer smoke tests executed apt-get" >&2; exit 1; }
+
 # Firewall opt-in changes activation only, not SSH allows or configured defaults.
 (
     source "$REPO_DIR/config/linux_hardening.sh"
     DRY_RUN=false
     UPDATE_ONLY=false
     PROFILE=workstation
-    PKG_MANAGER=apt-get
     ENABLE_SSH=false
     ENABLE_FIREWALL=false
     HARDEN_SSHD=false
@@ -158,11 +170,6 @@ SSH_CONNECTION='192.0.2.1 55000 192.0.2.2 2222' \
     assert_eq $'install ufw\nenv LC_ALL=C ufw status' "$(<"$calls")" "active UFW is not re-enabled"
 
     : >"$calls"
-    PKG_MANAGER=dnf
-    setup_linux_hardening >/dev/null
-    assert_eq $'install firewalld\nsystemctl enable --now firewalld' "$(<"$calls")" "firewalld activates without changing or reloading rules"
-
-    : >"$calls"
     UPDATE_ONLY=true
     ENABLE_SSH=true
     HARDEN_SSHD=true
@@ -174,4 +181,4 @@ for script in "$REPO_DIR"/*.sh "$REPO_DIR"/config/*.sh "$REPO_DIR"/test/*.sh; do
     bash -n "$script"
 done
 
-printf 'PASS: deployment hashes, dry-run, command arrays, Docker distro mapping, Linux policy opt-ins, and syntax\n'
+printf 'PASS: deployment hashes, package wrappers, Ubuntu installer and policy checks, and syntax\n'
