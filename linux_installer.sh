@@ -21,7 +21,9 @@ DRY_RUN=false
 PROFILE=server
 WITH_DOCKER=false
 DOCKER_GROUP=false
+ENABLE_FIREWALL=false
 ENABLE_SSH=false
+HARDEN_SSHD=false
 GENERATE_SSH_KEY=false
 
 usage() {
@@ -32,7 +34,9 @@ Options:
   --profile server|workstation  Select system policy (default: server)
   --with-docker                 Install Docker Engine
   --docker-group                Also add the current user to the root-equivalent docker group
-  --enable-ssh                  Install/enable SSH, open its firewall rule, and harden when keys permit
+  --enable-firewall             Enable the distro firewall from a console; leave allow rules unchanged
+  --enable-ssh                  Install and enable OpenSSH and fail2ban without changing firewall rules
+  --harden-sshd                 Disable SSH password and root login (test key login first)
   --generate-ssh-key            Interactively generate a passphrase-protected client SSH key if missing
   --force                       Reinstall packages/plugins and redeploy managed configuration
   --update                      Update user plugins only; skip packages and system configuration
@@ -50,12 +54,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --with-docker)      WITH_DOCKER=true ;;
         --docker-group)     WITH_DOCKER=true; DOCKER_GROUP=true ;;
+        --enable-firewall)  ENABLE_FIREWALL=true ;;
         --enable-ssh)       ENABLE_SSH=true ;;
+        --harden-sshd)      HARDEN_SSHD=true ;;
         --generate-ssh-key) GENERATE_SSH_KEY=true ;;
-        --harden-sshd)
-            echo "Warning: --harden-sshd is deprecated; using --enable-ssh" >&2
-            ENABLE_SSH=true
-            ;;
         --force)            FORCE_INSTALL=true ;;
         --update)           UPDATE_ONLY=true ;;
         --dry-run)          DRY_RUN=true ;;
@@ -74,11 +76,29 @@ case "$PROFILE" in
     *) echo "Invalid profile '$PROFILE'; expected server or workstation" >&2; exit 2 ;;
 esac
 
-export FORCE_INSTALL UPDATE_ONLY DRY_RUN PROFILE WITH_DOCKER DOCKER_GROUP ENABLE_SSH GENERATE_SSH_KEY
+if [ "$UPDATE_ONLY" = true ] && { [ "$ENABLE_FIREWALL" = true ] || [ "$ENABLE_SSH" = true ] || [ "$HARDEN_SSHD" = true ]; }; then
+    echo "--update is plugin-only and cannot be combined with --enable-firewall, --enable-ssh, or --harden-sshd" >&2
+    exit 2
+fi
+
+if [ "$ENABLE_FIREWALL" = true ] && [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
+    if [ "$DRY_RUN" != true ]; then
+        echo "Refusing to enable the firewall from an SSH session. Use a local or VM console." >&2
+        exit 1
+    fi
+    echo "Dry run only: enabling the firewall requires a local or VM console." >&2
+fi
+
+export FORCE_INSTALL UPDATE_ONLY DRY_RUN PROFILE WITH_DOCKER DOCKER_GROUP
+export ENABLE_FIREWALL ENABLE_SSH HARDEN_SSHD GENERATE_SSH_KEY
 
 if [ "$EUID" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
     echo -e "${RED}Do not run the installer with sudo; run it as your login user.${NC}" >&2
     echo "It invokes sudo only for the individual system operations that require it." >&2
+    exit 1
+fi
+if [ "$HARDEN_SSHD" = true ] && [ "$EUID" -eq 0 ]; then
+    echo "Run --harden-sshd as a non-root login user with tested key-based SSH access." >&2
     exit 1
 fi
 
@@ -90,7 +110,9 @@ echo "  Profile: $PROFILE"
 [ "$FORCE_INSTALL" = true ] && echo "  [FORCE mode]"
 [ "$UPDATE_ONLY" = true ] && echo "  [UPDATE mode — user plugins only]"
 [ "$WITH_DOCKER" = true ] && echo "  [Docker enabled]"
-[ "$ENABLE_SSH" = true ] && echo "  [SSH server enabled]"
+[ "$ENABLE_FIREWALL" = true ] && echo "  [Firewall setup requested]"
+[ "$ENABLE_SSH" = true ] && echo "  [SSH server setup requested]"
+[ "$HARDEN_SSHD" = true ] && echo "  [SSH hardening requested]"
 echo
 
 _self_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
@@ -195,3 +217,4 @@ if [ "$UPDATE_ONLY" != true ]; then
     [ "$GENERATE_SSH_KEY" != true ] && \
         echo "  4. Generate a client key later with --generate-ssh-key if needed"
 fi
+exit 0

@@ -1,6 +1,6 @@
 # Startup Scripts
 
-Re-entrant setup scripts for a personal Ubuntu/Linux server and an Apple Silicon Mac. Linux defaults to a conservative **server** profile. Docker, an SSH server, and client SSH key generation are explicit opt-ins.
+Re-entrant setup scripts for a personal Ubuntu/Linux server and an Apple Silicon Mac. Linux defaults to the **server** profile. Docker, firewall activation, SSH server setup, SSH hardening, and client SSH key generation are explicit opt-ins.
 
 ## Recommended Linux Setup
 
@@ -19,17 +19,19 @@ For a server that should accept SSH connections:
 bash linux_installer.sh --enable-ssh
 ```
 
-`--enable-ssh` installs and starts OpenSSH, opens only its firewall service, enables fail2ban, and disables password/root login **only after** a non-empty `authorized_keys` is present. The generated sshd drop-in is checked with `sshd -t` before SSH is reloaded.
+`--enable-ssh` installs and starts OpenSSH and enables fail2ban. It leaves firewall rules and SSH authentication settings alone. If a firewall already filters inbound traffic, allow the port your SSH server actually uses before relying on remote access.
 
-If the installer detects an active SSH session, it refuses to enable the firewall without `--enable-ssh` rather than risk locking you out.
+To disable password and root login, first verify that you can log in with a key as a non-root user in a second session. Then run `bash linux_installer.sh --harden-sshd`. The installer requires a non-empty `authorized_keys` for the account running it and validates the sshd drop-in before reloading SSH. It cannot verify that your key login works.
 
 ### Linux options
 
 | Option | Behavior |
 |---|---|
-| `--profile server` | Default. UTC/NTP, low-memory swap policy, unattended security updates, and firewall |
-| `--profile workstation` | Package and firewall setup without changing timezone/swap or enabling unattended upgrades |
-| `--enable-ssh` | Install/enable OpenSSH, permit it through the firewall, enable fail2ban, and harden when authorized keys permit |
+| `--profile server` | Default. UTC/NTP, low-memory swap policy, and unattended security updates |
+| `--profile workstation` | Package setup without changing timezone/swap or enabling unattended upgrades |
+| `--enable-firewall` | Enable the distro firewall from a local or VM console without editing its rules |
+| `--enable-ssh` | Install/enable OpenSSH and fail2ban without changing firewall rules or authentication |
+| `--harden-sshd` | Disable root and password login after you have tested key-based access |
 | `--with-docker` | Install Docker Engine from the correct official Debian/Ubuntu/Fedora/CentOS-family repository |
 | `--docker-group` | Also install Docker and add the user to the root-equivalent `docker` group |
 | `--generate-ssh-key` | Interactively create a passphrase-protected Ed25519 client key when one does not exist |
@@ -83,10 +85,9 @@ Remove `--dry-run` only after reviewing the output. A branch or tag also works a
 
 ### Firewall
 
-- Ubuntu/Debian/Arch: UFW with default-deny incoming and allow outgoing.
-- Fedora/CentOS family: firewalld.
-- SSH is not opened unless `--enable-ssh` is supplied.
-- Existing broad SSH allow rules are removed when SSH is not enabled.
+Neither profile activates a firewall by default. `--enable-firewall` activates UFW on Ubuntu/Debian/Arch or firewalld on Fedora/CentOS-family systems using its configured policy. The installer does not add or remove allow rules, change firewall defaults, or assume SSH uses port 22.
+
+Run firewall activation from a local or VM console; the installer rejects it when it detects an SSH session. Before activating the firewall, configure any required inbound rules, including the actual SSH port and, for firewalld, the zone covering the interface. Verify remote access from a second session before leaving the console.
 
 ### Server profile
 
@@ -126,7 +127,7 @@ Use `~/.zshrc.local` for machine-specific shell configuration that should not be
 bash linux_installer.sh --update
 ```
 
-This updates Vim, tmux, Oh My Zsh, and Zsh plugins when their Git checkouts and Git itself are available. Distribution package upgrades are intentionally left to the OS update policy rather than hidden behind this flag.
+This updates Vim, tmux, Oh My Zsh, and Zsh plugins when their Git checkouts and Git itself are available. It cannot be combined with `--enable-firewall`, `--enable-ssh`, or `--harden-sshd`. Distribution package upgrades are left to the OS update policy.
 
 ## Testing
 
@@ -134,7 +135,7 @@ This updates Vim, tmux, Oh My Zsh, and Zsh plugins when their Git checkouts and 
 bash test/test_reentrant.sh
 ```
 
-The test uses an isolated temporary `HOME`. It verifies atomic/hash-managed deployment, local-edit backups, failed-download preservation, dry-run behavior, package command arrays, dnf's special update status, Docker distro mapping, and shell syntax.
+The test uses an isolated temporary `HOME`. It verifies dotfile deployment, package command wrappers, Docker distro mapping, Linux CLI exit statuses and policy opt-ins, and shell syntax. Linux installer smoke checks use command stubs and don't change the host's firewall or SSH configuration.
 
 ## Project Structure
 

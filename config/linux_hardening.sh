@@ -1,7 +1,7 @@
 #!/bin/bash
 # Linux system policy. The server profile adds UTC, low-memory swap, and
-# automatic security updates. A firewall is enabled for every profile. SSH and
-# fail2ban are configured only with --enable-ssh.
+# automatic security updates. Firewall activation, SSH installation, and SSH
+# authentication hardening are independent opt-ins.
 
 set_timezone_utc() {
     [ "$UPDATE_ONLY" = true ] && return 0
@@ -85,19 +85,15 @@ install_unattended_upgrades() {
 configure_ufw() {
     pkg_install ufw || return 1
     if [ "$DRY_RUN" = true ]; then
-        log_dryrun "Would enable UFW with default-deny incoming; SSH rule: $ENABLE_SSH"
+        log_dryrun "Would enable UFW if inactive, without changing its configured rules"
         return 0
     fi
 
-    run_privileged ufw default deny incoming >/dev/null || return 1
-    run_privileged ufw default allow outgoing >/dev/null || return 1
-    if [ "$ENABLE_SSH" = true ]; then
-        run_privileged ufw allow OpenSSH >/dev/null 2>&1 \
-            || run_privileged ufw allow 22/tcp >/dev/null \
-            || return 1
-    else
-        run_privileged ufw delete allow OpenSSH >/dev/null 2>&1 || true
-        run_privileged ufw delete allow 22/tcp >/dev/null 2>&1 || true
+    local status
+    status=$(run_privileged env LC_ALL=C ufw status) || return 1
+    if grep -qx 'Status: active' <<<"$status"; then
+        log_success "UFW is already active"
+        return 0
     fi
     run_privileged ufw --force enable >/dev/null || return 1
     log_success "UFW enabled"
@@ -106,22 +102,11 @@ configure_ufw() {
 configure_firewalld() {
     pkg_install firewalld || return 1
     run_privileged systemctl enable --now firewalld || return 1
-    if [ "$ENABLE_SSH" = true ]; then
-        run_privileged firewall-cmd --permanent --add-service=ssh >/dev/null || return 1
-    else
-        run_privileged firewall-cmd --permanent --remove-service=ssh >/dev/null || true
-    fi
-    run_privileged firewall-cmd --reload >/dev/null || return 1
     log_success "firewalld enabled"
 }
 
 install_firewall() {
-    [ "$UPDATE_ONLY" = true ] && return 0
-    if [ "$DRY_RUN" != true ] && [ -n "${SSH_CONNECTION:-}" ] && [ "$ENABLE_SSH" != true ]; then
-        log_error "Refusing to enable a firewall without an SSH rule during an active SSH session"
-        log_error "Rerun with --enable-ssh after confirming how you want this server reached"
-        return 1
-    fi
+    [ "${ENABLE_FIREWALL:-false}" = true ] || return 0
     case "$PKG_MANAGER" in
         dnf|yum) configure_firewalld ;;
         apt-get|pacman) configure_ufw ;;
@@ -172,14 +157,14 @@ _target_home() {
 }
 
 harden_sshd() {
-    [ "$ENABLE_SSH" = true ] || return 0
+    [ "${HARDEN_SSHD:-false}" = true ] || return 0
 
     local target_home auth_keys sshd_conf config_tmp backup_tmp
     target_home=$(_target_home)
     auth_keys="${target_home:-$HOME}/.ssh/authorized_keys"
     if [ ! -s "$auth_keys" ]; then
-        log_warning "No authorized_keys found at $auth_keys; leaving SSH password authentication enabled"
-        log_warning "Add and test a public key, then rerun with --enable-ssh"
+        log_warning "No authorized_keys found at $auth_keys; leaving SSH authentication unchanged"
+        log_warning "Test a key-based login in a separate session, then rerun with --harden-sshd"
         return 0
     fi
 
@@ -249,6 +234,7 @@ EOF
 }
 
 setup_linux_hardening() {
+    [ "$UPDATE_ONLY" = true ] && return 0
     set_timezone_utc || return 1
     setup_swap_if_low_ram || return 1
     install_unattended_upgrades || return 1

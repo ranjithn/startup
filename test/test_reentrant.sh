@@ -91,8 +91,87 @@ assert_eq ubuntu "$(_docker_apt_distribution)" "Ubuntu uses the Ubuntu Docker re
 OS_ID=debian
 assert_eq debian "$(_docker_apt_distribution)" "Debian uses the Debian Docker repository"
 
+# Smoke-test the Linux CLI even when the test host is macOS.
+cat >"$TEST_DIR/bin/uname" <<'EOF'
+#!/bin/bash
+printf 'Linux\n'
+EOF
+chmod +x "$TEST_DIR/bin/uname"
+
+assert_cli_status() {
+    local expected=$1 actual=0
+    shift
+    SUDO_USER= bash "$@" >"$TEST_DIR/cli.log" 2>&1 || actual=$?
+    if [ "$actual" != "$expected" ]; then
+        printf '%s\n' "$(<"$TEST_DIR/cli.log")" >&2
+    fi
+    assert_eq "$expected" "$actual" "Linux CLI status for $*"
+}
+
+assert_cli_status 0 "$REPO_DIR/linux_installer.sh" --profile workstation --dry-run --generate-ssh-key --enable-ssh
+if grep -Eiq 'Would .*(firewall|ufw|sshd_config)' "$TEST_DIR/cli.log"; then
+    echo "FAIL: --enable-ssh should not configure the firewall or harden SSH" >&2
+    exit 1
+fi
+[ ! -e "$TEST_DIR/apt-was-run" ] || { echo "FAIL: Linux dry run executed apt-get" >&2; exit 1; }
+
+# These inputs must stop before loading any provisioning code, even without --dry-run.
+mkdir -p "$TEST_DIR/preflight/config"
+cp "$REPO_DIR/linux_installer.sh" "$TEST_DIR/preflight/"
+printf 'exit 98\n' >"$TEST_DIR/preflight/config/variables.sh"
+for flag in --enable-ssh --enable-firewall --harden-sshd; do
+    assert_cli_status 2 "$TEST_DIR/preflight/linux_installer.sh" --update "$flag"
+done
+SSH_CONNECTION='192.0.2.1 55000 192.0.2.2 2222' \
+    assert_cli_status 1 "$TEST_DIR/preflight/linux_installer.sh" --enable-firewall --enable-ssh
+
+# Firewall opt-in changes activation only, not SSH allows or configured defaults.
+(
+    source "$REPO_DIR/config/linux_hardening.sh"
+    DRY_RUN=false
+    UPDATE_ONLY=false
+    PROFILE=workstation
+    PKG_MANAGER=apt-get
+    ENABLE_SSH=false
+    ENABLE_FIREWALL=false
+    HARDEN_SSHD=false
+    calls="$TEST_DIR/firewall-calls"
+    pkg_install() { printf 'install %s\n' "$*" >>"$calls"; }
+    run_privileged() {
+        printf '%s\n' "$*" >>"$calls"
+        if [ "$*" = 'env LC_ALL=C ufw status' ]; then
+            printf 'Status: %s\n' "$ufw_status"
+        fi
+    }
+
+    setup_linux_hardening
+    [ ! -e "$calls" ] || { echo "FAIL: firewall changed without opt-in" >&2; exit 1; }
+
+    ENABLE_FIREWALL=true
+    ufw_status=inactive
+    setup_linux_hardening >/dev/null
+    assert_eq $'install ufw\nenv LC_ALL=C ufw status\nufw --force enable' "$(<"$calls")" "UFW activates without editing rules"
+
+    : >"$calls"
+    ufw_status=active
+    setup_linux_hardening >/dev/null
+    assert_eq $'install ufw\nenv LC_ALL=C ufw status' "$(<"$calls")" "active UFW is not re-enabled"
+
+    : >"$calls"
+    PKG_MANAGER=dnf
+    setup_linux_hardening >/dev/null
+    assert_eq $'install firewalld\nsystemctl enable --now firewalld' "$(<"$calls")" "firewalld activates without changing or reloading rules"
+
+    : >"$calls"
+    UPDATE_ONLY=true
+    ENABLE_SSH=true
+    HARDEN_SSHD=true
+    setup_linux_hardening
+    assert_eq '' "$(<"$calls")" "plugin-only update skips system policy even when flags are set"
+)
+
 for script in "$REPO_DIR"/*.sh "$REPO_DIR"/config/*.sh "$REPO_DIR"/test/*.sh; do
     bash -n "$script"
 done
 
-printf 'PASS: deployment hashes, dry-run, command arrays, Docker distro mapping, and syntax\n'
+printf 'PASS: deployment hashes, dry-run, command arrays, Docker distro mapping, Linux policy opt-ins, and syntax\n'
