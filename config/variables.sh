@@ -131,8 +131,8 @@ backup_file() {
         if [ "$DRY_RUN" = true ]; then
             log_dryrun "Would back up $(basename "$file") to $BACKUP_DIR"
         else
-            mkdir -p "$BACKUP_DIR"
-            cp -pP "$file" "$BACKUP_DIR/"
+            mkdir -p "$BACKUP_DIR" || return 1
+            cp -pP "$file" "$BACKUP_DIR/" || return 1
             log_warning "Backed up existing $(basename "$file") to $BACKUP_DIR"
         fi
     fi
@@ -200,7 +200,11 @@ deploy_dotfile() {
     chmod 600 "$dest_tmp"
     rm -f "$source_tmp"
 
-    backup_file "$dest"
+    if ! backup_file "$dest"; then
+        rm -f "$dest_tmp"
+        log_error "Failed to back up $dest to $BACKUP_DIR; existing file was left untouched"
+        return 1
+    fi
     if ! mv "$dest_tmp" "$dest"; then
         rm -f "$dest_tmp"
         log_error "Failed to install $filename"

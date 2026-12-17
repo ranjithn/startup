@@ -56,6 +56,25 @@ printf 'four\n' >"$SCRIPT_DIR/dotfiles/.sample"
 deploy_dotfile .sample >/dev/null
 assert_eq three "$(<"$HOME/.sample")" "dry-run does not deploy"
 
+# A failed backup must leave the active file in place and report failure.
+(
+    DRY_RUN=false
+    touch "$TEST_DIR/not-a-directory"
+    mkdir -p "$TEST_DIR/copy-blocked/.sample"
+    for BACKUP_DIR in "$TEST_DIR/not-a-directory" "$TEST_DIR/copy-blocked"; do
+        if deploy_dotfile .sample >/dev/null 2>&1; then
+            echo "FAIL: deployment succeeded even though the backup failed" >&2
+            exit 1
+        fi
+        assert_eq three "$(<"$HOME/.sample")" "backup failure preserves the original file"
+        assert_eq false "$DEPLOY_CHANGED" "backup failure does not report a deployment"
+    done
+    if compgen -G "$HOME/.sample.tmp.*" >/dev/null; then
+        echo "FAIL: backup failure left a staged dotfile behind" >&2
+        exit 1
+    fi
+)
+
 # Verify APT argument handling, status propagation, and dry-run behavior.
 cat >"$TEST_DIR/bin/apt-get" <<EOF
 #!/bin/bash
@@ -93,6 +112,56 @@ rm -f "$TEST_DIR/apt-args"
     dpkg() { printf 'arm64\n'; }
     install_docker_apt >"$TEST_DIR/docker.log"
     grep -Fq "Docker's official Ubuntu repository for noble/arm64" "$TEST_DIR/docker.log"
+)
+
+# Exercise Docker's source migration against a temporary APT config directory.
+(
+    source "$REPO_DIR/config/docker.sh"
+    apt_dir="$TEST_DIR/apt"
+    sources_dir="$apt_dir/sources.list.d"
+    mkdir -p "$sources_dir"
+    key="$TEST_DIR/docker-key"
+    source_file="$TEST_DIR/docker-source"
+    legacy_list="$sources_dir/docker.list"
+    legacy_entry='deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu noble stable'
+    printf 'test key\n' >"$key"
+    printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: noble\nComponents: stable\nSigned-By: /etc/apt/keyrings/docker.asc\n' >"$source_file"
+
+    _configure_docker_apt_repo "$apt_dir" "$key" "$source_file"
+    cmp "$source_file" "$sources_dir/docker.sources"
+    cmp "$key" "$apt_dir/keyrings/docker.asc"
+
+    printf '%s\n' "$legacy_entry" >"$legacy_list"
+    _configure_docker_apt_repo "$apt_dir" "$key" "$source_file"
+    [ ! -e "$legacy_list" ] || { echo "FAIL: the conflicting Docker source is still active" >&2; exit 1; }
+    cmp "$source_file" "$sources_dir/docker.sources"
+    _configure_docker_apt_repo "$apt_dir" "$key" "$source_file"
+    shopt -s nullglob
+    backups=("$sources_dir"/.startup-docker.list.*)
+    assert_eq 1 "${#backups[@]}" "migration saves one backup and is safe to rerun"
+    assert_eq "$legacy_entry" "$(<"${backups[0]}")" "migration preserves the old repository entry"
+
+    custom_entry=$legacy_entry$'\ndeb https://example.invalid/linux noble stable'
+    printf '%s\n' "$custom_entry" >"$legacy_list"
+    if _configure_docker_apt_repo "$apt_dir" "$key" "$source_file" >/dev/null 2>&1; then
+        echo "FAIL: migration accepted a customized docker.list" >&2
+        exit 1
+    fi
+    assert_eq "$custom_entry" "$(<"$legacy_list")" "custom APT source is left untouched"
+
+    printf '%s\n' "$legacy_entry" >"$legacy_list"
+    run_privileged() {
+        if [ "$1" = mv ] && [ "$4" = "$sources_dir/docker.sources" ]; then
+            return 1
+        fi
+        "$@"
+    }
+    if _configure_docker_apt_repo "$apt_dir" "$key" "$source_file" >/dev/null 2>&1; then
+        echo "FAIL: migration succeeded despite failing to publish docker.sources" >&2
+        exit 1
+    fi
+    assert_eq "$legacy_entry" "$(<"$legacy_list")" "failed publication restores the legacy APT source"
+    cmp "$source_file" "$sources_dir/docker.sources"
 )
 
 # Smoke-test the Linux CLI even when the test host is macOS.
@@ -181,4 +250,4 @@ for script in "$REPO_DIR"/*.sh "$REPO_DIR"/config/*.sh "$REPO_DIR"/test/*.sh; do
     bash -n "$script"
 done
 
-printf 'PASS: deployment hashes, package wrappers, Ubuntu installer and policy checks, and syntax\n'
+printf 'PASS: dotfile deployment and backup failures, package wrappers, Docker APT migration, Ubuntu installer and policy checks, and syntax\n'

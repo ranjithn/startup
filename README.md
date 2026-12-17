@@ -48,6 +48,8 @@ To disable password and root login, first verify that you can log in with a key 
 
 Docker is disabled by default. Without `--docker-group`, use `sudo docker` or configure rootless Docker. Docker-published ports can bypass UFW expectations, so bind published services deliberately.
 
+When configuring Docker on Ubuntu, the installer archives the previous startup-managed `docker.list` as a hidden `.startup-docker.list.*` backup before activating `docker.sources`. It stops rather than moving a customized `docker.list`. If Docker is already installed, use `--with-docker --force` to rerun its setup.
+
 ## Ubuntu Packages
 
 The baseline includes:
@@ -112,7 +114,7 @@ Managed files are deployed atomically:
 - `~/.tmux.conf`
 - `~/.zshrc`
 
-Their hashes are stored under `${XDG_STATE_HOME:-~/.local/state}/startup`. Unchanged managed files automatically receive repository updates. Locally modified files are backed up to `~/.dotfiles_backup_<timestamp>/` before the managed version is installed. Failed downloads leave the active file untouched.
+Their hashes are stored under `${XDG_STATE_HOME:-~/.local/state}/startup`. Unchanged managed files automatically receive repository updates. Locally modified files are backed up to `~/.dotfiles_backup_<timestamp>/` before the managed version is installed. If staging the new file or backing up the current file fails, the current file is left untouched.
 
 Use `~/.zshrc.local` for machine-specific shell configuration that should not be replaced.
 
@@ -139,7 +141,7 @@ This updates Vim, tmux, Oh My Zsh, and Zsh plugins when their Git checkouts and 
 bash test/test_reentrant.sh
 ```
 
-The test uses an isolated temporary `HOME`. It checks dotfile deployment, package command wrappers, the Ubuntu Docker repository, CLI exit statuses, and shell syntax. It previews both profiles on Ubuntu and checks for rejection on other hosts. Command stubs keep the firewall and SSH configuration untouched.
+The test uses an isolated temporary `HOME`. It checks dotfile deployment and backup failures, package command wrappers, Ubuntu Docker repository setup and migration, CLI exit statuses, and shell syntax. It previews both profiles on Ubuntu and checks for rejection on other hosts. Command stubs keep the firewall and SSH configuration untouched.
 
 ## Project Structure
 
