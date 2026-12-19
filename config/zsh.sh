@@ -100,14 +100,34 @@ change_default_shell() {
     [ "$UPDATE_ONLY" = true ] && return 0
     log_info "Checking default shell..."
 
-    local zsh_path
+    local zsh_path current_shell target_user passwd_entry
+    local -a chsh_args
     zsh_path=$(command -v zsh 2>/dev/null || true)
     if [ -z "$zsh_path" ]; then
         log_warning "Zsh is not available; cannot change the default shell"
         return 0
     fi
 
-    if ! grep -qx "$zsh_path" /etc/shells 2>/dev/null; then
+    chsh_args=(-s "$zsh_path")
+    if [ "${IS_MACOS:-false}" = true ]; then
+        current_shell=${SHELL:-}
+    else
+        # The session's $SHELL can be stale; look up the invoking account.
+        if ! target_user=$(id -un) || ! passwd_entry=$(getent passwd "$target_user"); then
+            log_warning "Could not look up the login shell; leaving it unchanged"
+            return 0
+        fi
+        current_shell=${passwd_entry##*:}
+        chsh_args+=(-- "$target_user")
+    fi
+
+    # Ubuntu can list /bin/zsh and /usr/bin/zsh for the same executable.
+    if [[ "$current_shell" == "$zsh_path" || "$current_shell" -ef "$zsh_path" ]]; then
+        log_success "Zsh is already the default shell"
+        return 0
+    fi
+
+    if ! grep -Fqx -- "$zsh_path" /etc/shells 2>/dev/null; then
         log_info "Adding Zsh to /etc/shells..."
         if [ "$DRY_RUN" = true ]; then
             log_dryrun "Would append $zsh_path to /etc/shells"
@@ -120,17 +140,15 @@ change_default_shell() {
         fi
     fi
 
-    if [ "${SHELL:-}" != "$zsh_path" ]; then
-        log_info "Changing default shell to Zsh..."
-        if [ "$DRY_RUN" = true ]; then
-            log_dryrun "Would run: chsh -s $zsh_path"
-        elif chsh -s "$zsh_path"; then
-            log_success "Default shell changed; restart the login session"
-        else
-            log_warning "Could not change the shell. Run manually: chsh -s $zsh_path"
-        fi
+    log_info "Changing default shell to Zsh..."
+    if run_privileged chsh "${chsh_args[@]}"; then
+        [ "$DRY_RUN" = true ] || log_success "Default shell changed; restart the login session"
     else
-        log_success "Zsh is already the default shell"
+        local -a manual_cmd=(chsh "${chsh_args[@]}")
+        if [ -n "${SUDO:-}" ]; then
+            manual_cmd=("$SUDO" "${manual_cmd[@]}")
+        fi
+        log_warning "Could not change the shell. Run manually: $(printf '%q ' "${manual_cmd[@]}")"
     fi
 }
 

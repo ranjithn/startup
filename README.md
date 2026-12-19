@@ -125,7 +125,7 @@ Use `~/.zshrc.local` for machine-specific shell configuration that should not be
 - Modern commands retain their real names; `cat`, `find`, and `grep` are not replaced with incompatible aliases.
 - Locale configuration preserves a valid system locale and does not force `LC_ALL`.
 - Tmux uses OSC 52 clipboard support; no X11 or Wayland clipboard packages are installed.
-- Failure to run `chsh` only prints manual instructions; the installer never appends an unconditional `exec zsh` to `.bashrc`.
+- On Ubuntu, the installer checks your account’s login shell and uses `sudo` when needed to set Zsh for your account. Log out and back in after a change. If `chsh` fails, the installer prints manual instructions rather than editing `.bashrc` to launch Zsh.
 
 ## Updating
 
@@ -141,7 +141,7 @@ This updates Vim, tmux, Oh My Zsh, and Zsh plugins when their Git checkouts and 
 bash test/test_reentrant.sh
 ```
 
-The test uses an isolated temporary `HOME`. It checks dotfile deployment and backup failures, package command wrappers, Ubuntu Docker repository setup and migration, CLI exit statuses, and shell syntax. It previews both profiles on Ubuntu and checks for rejection on other hosts. Command stubs keep the firewall and SSH configuration untouched.
+The test uses an isolated temporary `HOME`. It checks dotfile deployment and backup failures, package command wrappers, login-shell changes, Ubuntu Docker repository setup and migration, CLI exit statuses, and shell syntax. It previews both profiles on Ubuntu and checks for rejection on other hosts. Command stubs keep the firewall and SSH configuration untouched.
 
 ## Project Structure
 

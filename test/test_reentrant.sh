@@ -104,6 +104,63 @@ rm -f "$TEST_DIR/apt-args"
     assert_eq 'brew install' "${PKG_INSTALL_CMD[*]}" "Homebrew install command"
 )
 
+# Default-shell changes target the invoking account, not root or $SHELL.
+(
+    source "$REPO_DIR/config/zsh.sh"
+    IS_MACOS=false
+    SUDO=mock_sudo
+    USER=other-user
+    SUDO_USER=other-sudo-user
+    zsh_bin="$TEST_DIR/bin/zsh"
+    zsh_alias="$TEST_DIR/bin/zsh-alias"
+    calls="$TEST_DIR/chsh-calls"
+    printf '#!/bin/bash\n' >"$zsh_bin"
+    chmod +x "$zsh_bin"
+    ln -s "$zsh_bin" "$zsh_alias"
+    # Stub the /etc/shells check and all account-changing commands.
+    grep() { [ "${4:-}" = /etc/shells ]; }
+    id() { [ "$1" = -un ] && printf 'login-user\n'; }
+    getent() {
+        [ "$*" = 'passwd login-user' ] || return 1
+        printf 'login-user:x:1000:1000::%s:%s\n' "$HOME" "$account_shell"
+    }
+    mock_sudo() {
+        printf '%s\n' "$@" >"$calls"
+        return "$sudo_status"
+    }
+    chsh() { printf '%s\n' "$@" >"$calls"; }
+
+    SHELL="$zsh_bin"
+    account_shell=/bin/bash
+    sudo_status=0
+    change_default_shell >"$TEST_DIR/chsh.log"
+    assert_eq "$(printf 'chsh\n-s\n%s\n--\nlogin-user' "$zsh_bin")" "$(<"$calls")" \
+        "Ubuntu changes the invoking account even when the environment says Zsh"
+    rm -f "$calls"
+
+    SHELL=/bin/bash
+    account_shell="$zsh_alias"
+    change_default_shell >"$TEST_DIR/chsh.log"
+    [ ! -e "$calls" ] || { echo "FAIL: an equivalent Zsh path triggered chsh" >&2; exit 1; }
+    command grep -Fq 'Zsh is already the default shell' "$TEST_DIR/chsh.log"
+
+    account_shell=/bin/bash
+    DRY_RUN=true
+    change_default_shell >"$TEST_DIR/chsh.log"
+    [ ! -e "$calls" ] || { echo "FAIL: dry-run executed chsh" >&2; exit 1; }
+    command grep -Fq "Would run: mock_sudo chsh -s $zsh_bin -- login-user" "$TEST_DIR/chsh.log"
+
+    DRY_RUN=false
+    sudo_status=1
+    change_default_shell >"$TEST_DIR/chsh.log"
+    command grep -Fq "Run manually: mock_sudo chsh -s $zsh_bin -- login-user" "$TEST_DIR/chsh.log"
+
+    IS_MACOS=true
+    SUDO=""
+    change_default_shell >"$TEST_DIR/chsh.log"
+    assert_eq "$(printf '%s\n' -s "$zsh_bin")" "$(<"$calls")" "macOS still uses unprivileged chsh"
+)
+
 # Docker uses the Ubuntu repository and selected release codename.
 (
     source "$REPO_DIR/config/docker.sh"
@@ -250,4 +307,4 @@ for script in "$REPO_DIR"/*.sh "$REPO_DIR"/config/*.sh "$REPO_DIR"/test/*.sh; do
     bash -n "$script"
 done
 
-printf 'PASS: dotfile deployment and backup failures, package wrappers, Docker APT migration, Ubuntu installer and policy checks, and syntax\n'
+printf 'PASS: dotfile deployment and backup failures, package wrappers, default shell, Docker APT migration, Ubuntu installer and policy checks, and syntax\n'
